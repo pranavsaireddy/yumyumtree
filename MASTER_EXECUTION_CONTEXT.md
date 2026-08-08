@@ -150,7 +150,9 @@ C-03 · ~~UNDECIDED~~ → RESOLVED 2026-06-16 · Kitchen progression driven by P
 ## 6. CURRENT STATE  (the ONLY fully-rewritten section — ≤10 lines)
 - Phase D/E (fulfilment, mocked). S1–S11A MERGED + main green (9316c61). Money path is now
   GUARDED BY AN AUTOMATED E2E in CI on every push (menu→cart→checkout→simulated webhook→/track
-  reaches Placed). Next: S12 (real PetPooja KOT — swap the pushKot stub for the live /saveorder).
+  reaches Placed). Next: S12 (real PetPooja KOT) — PetPooja SANDBOX ACCESS GRANTED; but S12 needs
+  scoping: tax-bifurcation payload our DB lacks + a menu-push prerequisite (§11 MATERIAL DISCOVERIES).
+  MUST ground against roadmap S12 + V2 patch AND the two sandbox guides before writing the prompt.
 - CI now has 3 jobs (api vitest, web lint+build, e2e playwright) — all green on main. Local: api
   boots on ETHERNET via the session pooler (D-009; mobile-hotspot retired). 5× green E2E local.
 - DB CONNECTIVITY (D-009): DATABASE_URL = SESSION POOLER everywhere (aws-0-…pooler:5432, IPv4,
@@ -162,9 +164,11 @@ C-03 · ~~UNDECIDED~~ → RESOLVED 2026-06-16 · Kitchen progression driven by P
 - TEAM: SOLO build — Pranav owns backend and frontend. No Anudeep.
 - Prod env: none yet (S14A). RLS read policies live (007). Realtime on orders. pgboss schema in DEV.
   Frontend still shows "payment coming soon" (no Razorpay modal). E2E test user test_e2e@… in dev.
-- Blockers: PetPooja CREDENTIALS only (callback CONFIRMED + docs v2.1.0 in hand, C-03 resolved;
-  staging keys needed for S12 KOT live test). Shadowfax/Meta (not started). domain (S16). Razorpay test: HELD.
-- Gate 0 COMPLETE. Debt T-006..T-018 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
+- Blockers: PetPooja sandbox ACCESS GRANTED (creds in hand, IP-allowlisted; fee confirmed). S12 is
+  now UNBLOCKED but BIGGER than a stub-swap — the sandbox guides revealed a tax-bifurcation gap (our
+  DB has no tax model), a menu-push prerequisite, real endpoint differs. See §11 for the full list.
+  Shadowfax/Meta (not started). domain (S16). Razorpay test: HELD.
+- Gate 0 COMPLETE. Debt T-006..T-019 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
 - PROCESS: branch-CI-green is the MERGE GATE (worked perfectly in S11A — main never went red
   through a long CI fight). Squash to main only after branch green. Do memory-file commits on a
   CLEAN tree (uncommitted memory edits caused the S11A merge tangle). NEVER print secrets in shell
@@ -698,6 +702,12 @@ T-018 · ~~RESOLVED (2026-06-17)~~ · SECURITY · Supabase secret key (sb_secret
   DELETED the old exposed key (so the scrollback value is now dead). NOTE: the exposed key was the
   NEW-system sb_secret_, NOT the legacy service_role JWT (separate, unused, untouched). Verify the
   next CI e2e run is green (confirms GitHub got the new key).
+T-019 · SECURITY · PetPooja SANDBOX credentials exposed in chat (password tg648jd8, mapping code
+  oasjktbuzc, account email) during S12 prep · sandbox-only (test orders, no real money/PII) = low
+  risk, but §29 habit applies · ACTION: change the sandbox dashboard password at first login (store
+  in password manager); the 4 API creds (app_key/app_secret/access_token/restID) go in apps/api/.env
+  ONLY, never chat · repay: at first successful sandbox login. Going forward: describe creds ("I have
+  the app-key"), never paste values — Fable never needs the actual secret to write a prompt.
 (more accrue as PARKED items from sessions)
 
 ---
@@ -714,14 +724,46 @@ T-018 · ~~RESOLVED (2026-06-17)~~ · SECURITY · Supabase secret key (sb_secret
 ---
 
 ## 11. EXTERNAL INTEGRATION STATUS  (one block per partner — why blockers get chased)
-- PetPooja · creds held: NO (still pending — integration-fee/approval gates the real keys) ·
-  mode: mock · last contact: 2026-06-16 reply — CALLBACK CONFIRMED (push via callback_url in
-  /saveorder; we implement /callback). API docs v2.1.0 received (saved: PetPooja_API_Docs_v2.1.0.
-  pdf). C-03 RESOLVED. · next chase: credentials/staging keys (needed for S12 live test) · note:
-  /saveorder returns PetPooja orderID + clientOrderID; clientOrderID = our idempotency key (T-016).
-  Status codes need a translation layer onto §7 (1/2/3 all = accepted). Servers: staging =
-  developerapi.petpooja.com; key endpoints /saveorder, /callback (ours), /orderstatus (cancel),
-  /fetchmenu, /item_stock. Auth headers: app-key[32]/app-secret[40]/access-token[40].
+- PetPooja · SANDBOX ACCESS GRANTED 2026-07 (creds held: YES, sandbox only — real prod keys issued
+  after the 5 test scenarios pass) · mode: mock in code until S12 wires it · fee CONFIRMED
+  ₹4,500+GST/outlet/yr (owner engaged; that business blocker resolved). Owner acct: Yum Yum Tree
+  Arabian Food Court (22552141), yumyumtreesuncity@gmail.com. PetPooja contacts: Shivam Tiwari,
+  Malvi Vaghela (malvi.vaghela@petpooja.com), Chaitralee, Rohan Sakhrani.
+  · SANDBOX ACCESS MECHANICS: dashboard developerapi.petpooja.com is IP-ALLOWLISTED (single public
+    IPv4; send YOUR PUBLIC IP — ipify, NOT the 192.168 LAN IP — to the sandbox email thread; Airtel
+    rotates it so re-send when it changes / ask for a RANGE whitelist). CI runners can NEVER be
+    allowlisted → S12 keeps PETPOOJA_MODE=mock in CI; real /saveorder verified MANUALLY from the
+    allowlisted local machine. Sandbox creds in .env only (T-019). restID = mapping code oasjktbuzc.
+  · ⚠️ MATERIAL DISCOVERIES from the sandbox guides (CONTRADICT arch §17 — fix before/at S12):
+    (1) REAL Save Order endpoint = https://qle1yy2ydc.execute-api.ap-southeast-1.amazonaws.com/V1/
+        save_order  (AWS API Gateway, ap-southeast-1) — NOT the "/sendOrder" arch §17 had.
+    (2) PAYLOAD NEEDS TAX BIFURCATION our DB DOESN'T HAVE: per-item item_tax with CGST+SGST split
+        (id/name/percentage/amount), order-level tax_details (same), gst_liability per item
+        (restaurant|vendor), tax_inclusive flags, restaurant_liable_amt, dc_tax_percentage,
+        pc_tax_percentage. Our orders store subtotal/discount/total ONLY — NO tax model. This is a
+        real scope gap: S12 can't just map, the tax data must be SOURCED (from PetPooja menu-push
+        taxes? computed? — resolve in prep).
+    (3) order_type codes: H=Home Delivery, P=Parcel, D=Dine-in (ours: delivery/dine_in → translate).
+    (4) MENU-PUSH PREREQUISITE: workflow = push menu FIRST (Push Menu API → Menu Sharing Endpoint),
+        THEN orders; order_items reference item IDs "from the Menu Push Payload". So order item IDs
+        must match PetPooja-known IDs → S12 may depend on menu-push working first (touches menu-sync,
+        not just order relay). Add-ons DON'T sync (arch §25 gotcha #2; menu_addons is manual) yet
+        every test scenario needs add-ons/variations.
+    (5) restID passed in the order relay = the mapping code (oasjktbuzc) OR the menu-sharing code.
+    (6) payment_type: COD|CARD|ONLINE. enable_delivery: 0=third-party rider, 1=restaurant rider.
+        callback_url is REQUIRED in the save_order payload (this is how §13's callback push works).
+  · ACCEPTANCE CRITERIA (PetPooja will validate tax math; share fulfilled order IDs back): 5 test
+    scenarios — (1) Items+Tax (2) Item+Addons+Tax (3) Item+Variation+Tax (4) Item+Discount+Tax
+    (5) Item+Addon+Variation+Tax. ALL tax-focused; variations+addons in nearly all → menu modelling
+    must carry them. Pass all 5 → PetPooja issues PROD keys.
+  · Callback (C-03 RESOLVED): status codes -1=Cancelled,1/2/3=Accepted,4=Dispatch,5=Food Ready,
+    10=Delivered → translate onto §7 state machine. clientOrderID = our idempotency key (T-016).
+  · Sandbox dashboard sections: API Documentation, Configuration (app-key/secret/access-token +
+    webhook Base URL config), Menu Management (Menu List → Push Menu trigger; Menu Item On/Off),
+    Order Listing (verify relayed orders + test callback actions). Guides saved:
+    Petpooja_Sandbox_Guide + API_Guide_for_Placing_Orders (uploads). API docs v2.1.0 also held.
+  · next chase: nothing blocking now — S12 prep is the work. (Only recurring friction: re-send IP
+    on Airtel rotation, or get a range whitelist.)
 - Shadowfax · creds: NO · mode: mock · onboarding: not started · next chase: when Phase E nears.
 - Meta WhatsApp · creds: NO · Business Manager: not created · next: before S23.
 - Razorpay · test mode: available on demand · live: KYC not started (S15A) · note: live

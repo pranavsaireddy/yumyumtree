@@ -73,7 +73,8 @@ with the owner operating it from the admin dashboard without developer help.
 ## CURRENT STATE (rewritten every session)
 - Phase D/E (fulfilment, mocked). S1–S11A MERGED + main green (9316c61). Money path is now GUARDED
   BY AN AUTOMATED E2E in CI on every push (menu→cart→checkout→simulated webhook→/track Placed).
-  Next: S12 (real PetPooja KOT — swap the pushKot stub for live /saveorder).
+  Next: S12 (real PetPooja KOT) — sandbox access granted; MUST ground vs roadmap S12 + V2 patch +
+  the 2 sandbox guides first (tax-bifurcation gap + menu-push prerequisite change the scope).
 - CI = 3 jobs (api vitest, web lint+build, e2e playwright), all green on main. Local api boots on
   ethernet via the session pooler (D-009). 5× green E2E local.
 - ⚠️ BEFORE-LAUNCH debts: T-014 (reconcile cron), T-015 (drain wired, workers STUBS — no real
@@ -81,12 +82,17 @@ with the owner operating it from the admin dashboard without developer help.
   is the key). T-017 (dead localStorage). Block go-live, not building.
 - PATTERN LOCKED: reads via RLS, writes via API (D-008, no GET /api/orders/:id). DB connectivity =
   session pooler everywhere (D-009; direct host IPv6-only; never :6543 transaction pooler).
+- ⚠️ T-019: change the PetPooja sandbox password at first login (exposed in chat); creds → .env only.
+- PetPooja sandbox IP-allowlisted (send PUBLIC ipv4, not 192.168; Airtel rotates → re-send/range).
+  CI can't be allowlisted → S12 keeps PETPOOJA_MODE=mock in CI, real /saveorder verified locally.
 - TEAM: SOLO build — Pranav owns backend and frontend. No Anudeep.
 - Prod env: none yet (S14A). RLS read policies live (007). Realtime on orders. pgboss in DEV.
   Frontend still "payment coming soon" (no Razorpay modal). E2E test user test_e2e@… in dev.
-- Blockers: PetPooja CREDENTIALS only (callback confirmed, docs in hand, C-03 resolved; staging
-  keys needed for S12), Shadowfax/Meta (not started), domain (S16). Razorpay test: HELD.
-- Gate 0 COMPLETE. Debt T-006..T-018 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
+- Blockers: PetPooja SANDBOX ACCESS GRANTED (creds in hand, IP-allowlisted, fee confirmed). S12
+  now UNBLOCKED but BIGGER than a stub-swap: sandbox guides revealed a tax-bifurcation payload our
+  DB lacks + a menu-push prerequisite + real endpoint differs (MASTER §11 MATERIAL DISCOVERIES).
+  Shadowfax/Meta (not started), domain (S16). Razorpay test: HELD.
+- Gate 0 COMPLETE. Debt T-006..T-019 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
 - PROCESS: branch-CI-green is the MERGE GATE (worked perfectly S11A — main never red through a long
   CI fight). Memory-file commits on a CLEAN tree. NEVER print secrets in shell. Supabase session in
   COOKIES. On money path verify the DB ROW. CI is the source of truth.
