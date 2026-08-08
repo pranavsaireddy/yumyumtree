@@ -35,6 +35,18 @@ Load-bearing facts (each has caused or will cause a 2am incident if forgotten):
 - Realtime respects RLS — the frontend reads via the anon key, so RLS must exist before S11.
 - Razorpay webhooks arrive at-least-once — idempotency by UNIQUE constraint is mandatory.
 - PetPooja Apiary docs require JS — unfetchable programmatically; paste real docs at S21.
+- pg-boss retry metadata is NOT on a plain job (verified against installed 12.19.1, S12).
+  work(name, handler) yields `Job` — id/name/data/expireInSeconds/heartbeatSeconds/signal only.
+  retryCount/retryLimit live on `JobWithMetadata` and arrive ONLY via
+  work(name, { includeMetadata: true }, handler) (dist/types.d.ts:351-365, dist/plans.js:315/882).
+  Finality is retryCount >= retryLimit (plans.js:1136 — retry_count < retry_limit ? retry : failed),
+  so retryLimit 5 means SIX attempts. Getting this wrong silently kills the kot_failed audit event.
+- pg-boss queue options are IMMUTABLE after creation: create_queue ends ON CONFLICT DO NOTHING
+  (plans.js:407). Editing options in workers.js does NOTHING to a queue that already exists;
+  changing them requires boss.updateQueue (or deleting the queue). See T-020.
+- The S11A E2E only asserts the order reaches "Placed". With PETPOOJA_AUTOCONFIRM='false' in CI
+  (required, or the spec fails), it passes IDENTICALLY whether pushKot succeeds or dead-letters on
+  every order. Green CI is not evidence about the KOT path.
 
 ---
 
@@ -126,6 +138,30 @@ D-009 · 2026-06-17 · DATABASE_URL = Supabase SESSION POOLER everywhere (local 
   or per-env tuning.
   Decided-by: Fable proposal after the CI ENETUNREACH dump; human applied + verified on ethernet.
 
+D-010 · 2026-08-08 · The KOT payload stays INTERNAL; it is deliberately NOT PetPooja's real
+  save_order shape. Why: the real body requires per-item TAX BIFURCATION (CGST/SGST split,
+  gst_liability, tax_inclusive, order-level tax_details) for which the schema has no model at all,
+  and order_items ids "from the Menu Push Payload" — ours are hand-written slugs
+  (item_chicken_faham_half), not ids PetPooja would recognise. Emitting a half-real shape would be
+  fiction S21 has to unpick. So queue/jobs/pushKot.js → buildKotPayload emits an honest internal
+  shape describing OUR order, and services/petpooja.js is the SINGLE internal→external adaptation
+  point (the same seam pattern every partner uses).
+  Revisit-if: S21, once the menu is re-sourced from PetPooja (real ids) and a tax model exists —
+  both are hard prerequisites, and neither belongs in a jobs session.
+  Decided-by: Fable proposal at S12 re-scoping, human approved.
+
+D-011 · 2026-08-08 · The §7 state-machine whitelist is NOT changed for PetPooja's callback codes;
+  the mapping is deferred to S21 and recorded here so it is not rediscovered. Why: PetPooja emits
+  -1=Cancelled, 1/2/3=Accepted, 4=Dispatch, 5=Food Ready, 10=Delivered. §7 has NO confirmed→ready
+  (PetPooja never signals "preparing", so code 5 cannot land on a confirmed order) and NO
+  preparing→cancelled (a restaurant cancelling a cooking order is currently impossible). Whitelist
+  edits are never delegated (Handbook 1.3) and must change domain/orderStateMachine.js AND the
+  transition_order RPC in lockstep (R-005). S12 is mock-phase and drives progression through the
+  dev route, so nothing forces the change yet.
+  Revisit-if: S21, BEFORE the callback endpoint is wired — design the full mapping first, including
+  out-of-order and duplicate callbacks, then change both sides together.
+  Decided-by: Fable analysis at S12 re-scoping, human approved.
+
 ---
 
 ## 5. CUTS REGISTER  (append-only, owner-signed; a cut without a signature is a forgotten feature)
@@ -148,32 +184,36 @@ C-03 · ~~UNDECIDED~~ → RESOLVED 2026-06-16 · Kitchen progression driven by P
 ---
 
 ## 6. CURRENT STATE  (the ONLY fully-rewritten section — ≤10 lines)
-- Phase D/E (fulfilment, mocked). S1–S11A MERGED + main green (9316c61). Money path is now
-  GUARDED BY AN AUTOMATED E2E in CI on every push (menu→cart→checkout→simulated webhook→/track
-  reaches Placed). Next: S12 (real PetPooja KOT) — PetPooja SANDBOX ACCESS GRANTED; but S12 needs
-  scoping: tax-bifurcation payload our DB lacks + a menu-push prerequisite (§11 MATERIAL DISCOVERIES).
-  MUST ground against roadmap S12 + V2 patch AND the two sandbox guides before writing the prompt.
-- CI now has 3 jobs (api vitest, web lint+build, e2e playwright) — all green on main. Local: api
-  boots on ETHERNET via the session pooler (D-009; mobile-hotspot retired). 5× green E2E local.
+- Phase E (fulfilment). S1–S12 MERGED + main green. A paid order now reaches the kitchen path
+  END-TO-END against the MOCK provider: webhook → outbox → drain → pushKot → record_kot_sent (009)
+  → confirmed, with a full order_events trail. The dev route drives confirmed→preparing→ready.
+- 135 tests green. CI = 3 jobs; the e2e job now sets PETPOOJA_AUTOCONFIRM='false' (S11A asserts
+  "Placed" is the CURRENT step). ⚠️ That E2E only asserts Placed — GREEN CI SAYS NOTHING ABOUT THE
+  KOT PATH; it passes identically whether pushKot works or dead-letters on every order.
+- TOOLCHAIN (macOS, 2026-08-08): Node 22.23.2 + npm 10.9.8 via Homebrew node@22, PATH in
+  ~/.zprofile. Deps installed in both apps; Playwright chromium present; apps/api/.env exists.
 - DB CONNECTIVITY (D-009): DATABASE_URL = SESSION POOLER everywhere (aws-0-…pooler:5432, IPv4,
-  session-mode). Direct host is IPv6-only → unreachable from IPv4 nets (ethernet, CI runners).
-  NEVER the :6543 transaction pooler (breaks pg-boss; config refuses it). [CLAUDE.md → LOCAL ENV.]
-- ⚠️ BEFORE-LAUNCH debts: T-014 (reconcile cron), T-015 (drain wired, workers STUBS — no real
-  kitchen until S12/S13), T-016 (S12/S13 must make PetPooja/Shadowfax calls IDEMPOTENT — drain is
-  at-least-once; clientOrderID is the key). T-017 (dead localStorage).
+  session-mode). Direct host is IPv6-only. NEVER the :6543 transaction pooler.
+- ⚠️ BEFORE-LAUNCH debts: T-014 (reconcile cron), T-015 (dispatch/notify/loyalty still STUBS),
+  T-016 (residual duplicate-send window — closes only with provider idempotency at S21),
+  T-020 (pg-boss backoff inert), T-017 (dead localStorage), T-019 (sandbox password).
+- NEXT: S13 (Shadowfax mock dispatch) per the graph. TWO INSERTS REQUIRED BEFORE S21:
+  (a) DOC-INTEGRITY FIX — docs/ is missing the Roadmap, the V2 Patch and the Execution Handbook;
+      arch §12 still lists the GET /api/orders/:id that D-008 killed; §17's PetPooja endpoint table
+      is wrong in every field; §9's retry example specifies backoff with no delay (T-020).
+  (b) PETPOOJA MENU-IDENTITY + TAX SESSION — menu_items.petpooja_id holds hand-written slugs, not
+      PetPooja ids, and there is NO tax model at all. Both are hard blockers for a real relay.
+- S21 (real PetPooja) depends on S12 AND S15 — S15 is what provides the public callback URL.
 - TEAM: SOLO build — Pranav owns backend and frontend. No Anudeep.
 - Prod env: none yet (S14A). RLS read policies live (007). Realtime on orders. pgboss schema in DEV.
-  Frontend still shows "payment coming soon" (no Razorpay modal). E2E test user test_e2e@… in dev.
-- Blockers: PetPooja sandbox ACCESS GRANTED (creds in hand, IP-allowlisted; fee confirmed). S12 is
-  now UNBLOCKED but BIGGER than a stub-swap — the sandbox guides revealed a tax-bifurcation gap (our
-  DB has no tax model), a menu-push prerequisite, real endpoint differs. See §11 for the full list.
-  Shadowfax/Meta (not started). domain (S16). Razorpay test: HELD.
-- Gate 0 COMPLETE. Debt T-006..T-019 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
-- PROCESS: branch-CI-green is the MERGE GATE (worked perfectly in S11A — main never went red
-  through a long CI fight). Squash to main only after branch green. Do memory-file commits on a
-  CLEAN tree (uncommitted memory edits caused the S11A merge tangle). NEVER print secrets in shell
-  commands. PowerShell git one line at a time; probes via Invoke-RestMethod/-UseBasicParsing. On
-  money path verify the DB ROW. CI is the source of truth.
+  Frontend still shows "payment coming soon" — NO session currently owns the Razorpay modal.
+- Blockers: PetPooja sandbox access granted (creds in .env, IP-allowlisted; CI can never be
+  allowlisted → PETPOOJA_MODE=mock in CI permanently). Shadowfax/Meta not started. Domain (S16).
+- Gate 0 COMPLETE. Debt T-006..T-020 (T-004, T-009, T-018 resolved). Risk R-005. D-007..D-011.
+- PROCESS: branch-CI-green is the MERGE GATE. Squash to main only after branch green. Do memory-file
+  commits on a CLEAN tree (uncommitted memory edits caused the S11A merge tangle). NEVER print
+  secrets in shell commands. On the money path verify the DB ROW. CI is the source of truth — but
+  only for what it actually covers.
 
 ---
 
@@ -616,6 +656,68 @@ C-03 · ~~UNDECIDED~~ → RESOLVED 2026-06-16 · Kitchen progression driven by P
 - PARKED: next build && next start CI determinism switch (would also need -p 3000 / PORT handling
   for next start) — noted, deferred. order_events timeline UI (S20). Razorpay modal.
 
+### Session 12 — Real KOT push vs mock PetPooja + dev transition tool  ·  MERGED 2026-08-08
+- FIRST session where a placed order actually reaches a kitchen (mock provider) — T-015 partially
+  repaid. Scope was RE-GROUNDED before the prompt was written: the sandbox docs plus the live code
+  invalidated four things in the v1 S12 block, and the S12/S21 split was re-confirmed — S12 stays
+  MOCK; S21 (real) depends on S12 AND S15, which is what solves the public callback-URL problem.
+- BUILT: pos.pushKot real body; petpooja.sendOrder (ONE function — the real API is a single
+  save_order with an order_type field H/P/D, NOT §17's fictional sendOrder/sendDineInOrder);
+  buildKotPayload (pure, INTERNAL shape — D-010); transition() in domain/orderStateMachine.js
+  (architecture §7 specified it, nobody had ever built it — S12 is the FIRST JavaScript caller of
+  transition_order in the project's history); DEV-only POST /dev/orders/:id/transition mounted
+  solely under APP_ENV==='development'; PETPOOJA_AUTOCONFIRM (opt-out, default true) gating the
+  mock-phase auto-accept that stands in for PetPooja's callback until S21.
+- MIGRATIONS: 008 — partial UNIQUE on orders.petpooja_order_id WHERE NOT NULL, so T-016 rests on a
+  DB CONSTRAINT rather than app logic (mirrors razorpay_payment_id). 009 — record_kot_sent RPC:
+  stores the external id and appends kot_sent in ONE transaction, FOR UPDATE on the order row,
+  re-entrant (same order + same id twice → exactly one event, no error), and leaves a DIFFERENT
+  existing id untouched with no second event (the concurrent-duplicate case). Both applied by hand,
+  re-run to prove idempotency; 009 verified live across all three branches in SQL.
+- FOUR ROADMAP CORRECTIONS caught BEFORE any code was written: job.retrycount unreachable (workers
+  passed job.data); transition() did not exist; addons still in the KOT payload (C-02 / patch M2);
+  dev-route condition NODE_ENV!=='production' vs the invariant APP_ENV==='development' (patch C2).
+- THREE DEFECTS found in review AFTER first delivery, all fixed in one fix loop; both code fixes
+  mutation-checked (break → red → revert):
+  (1) vi.resetModules() does NOT re-evaluate a statically-required CJS module — MODE is captured
+      once from the frozen config. The live-mode assertion moved to its own file
+      (petpooja.live.test.js) for Vitest's per-file registry isolation. No source change.
+  (2) work() without { includeMetadata: true } gives the handler NO retry counter at all, so
+      kot_failed{final:true} could never fire. Fixed; finality now reads retryCount/retryLimit off
+      the job. Also surfaced the off-by-one: retryLimit 5 = SIX attempts (see §2).
+  (3) THE SERIOUS ONE: the "already pushed" guard returned early, so ANY post-push failure (the
+      kot_sent insert, or the auto-confirm) stranded the order at 'placed' FOREVER, holding a KOT
+      id, with no event and nothing able to detect it. Root cause was a multi-table write outside
+      an RPC — the invariant place_order/confirm_order/transition_order exist to satisfy. The guard
+      now skips only the PROVIDER CALL and falls through to the re-entrant RPC, so a retry
+      CONVERGES. Three regression tests, all failing against the old shape.
+- ENVIRONMENT INCIDENT: the machine had no Node at all, so the first delivery shipped ~400 lines
+  that had NEVER EXECUTED — no suite run, no mutation check, and the pg-boss lookup impossible.
+  Node 22.23.2 + both apps' deps + Playwright chromium installed mid-session. Two of the three
+  defects above were found only because the code could finally be run and read.
+- TESTS: 96 → 135, all green. VERIFIED LIVE: order reached 'confirmed' with exactly one kot_sent
+  and petpooja_order_id set; MOCK_PETPOOJA_FAIL → six kot_attempt_failed + kot_failed{final} + a
+  pgboss job row in state 'failed'; PETPOOJA_AUTOCONFIRM=false → kot_sent written, order stays
+  'placed'; dev route drove confirmed→preparing→ready live on /track; illegal jump → 422;
+  APP_ENV=test → /dev 404.
+- ACCEPTANCE CRITERION 2 AMENDED, NOT TICKED: retry COUNT is observable; BACKOFF is not, because
+  retryDelay is unset and multiplies the backoff to zero. Logged as T-020 rather than ticked — the
+  gate stays honest.
+- CI: the e2e job gained PETPOOJA_AUTOCONFIRM: 'false'. Without it, autoconfirm advances
+  placed→confirmed in ~2s and S11A's spec (which asserts "Placed" is CURRENT) fails
+  deterministically. ⚠️ Note the INVERSE hazard, now recorded in §2: with the flag set the E2E goes
+  green even if the KOT path is completely broken, because it only ever asserts Placed.
+- PROCESS LESSON (the one worth keeping): every defect this session was an unverified assumption
+  that a green suite concealed. The roadmap said job.retrycount; architecture §17 said /sendOrder;
+  §9 said backoff; a passing test said the module reloaded. None survived contact with the
+  installed package or a live run. "Verified" means reading the installed source or running the
+  thing — not the roadmap, not the architecture doc, and not a test that mocks the surface in
+  question.
+- PARKED: PETPOOJA_AUTOCONFIRM's boolean parsing has no unit test (no config.test.js in scope) —
+  covered by manual step 4 only. The CI e2e job runs APP_ENV=development so /dev/* IS mounted
+  there; ephemeral runner + private repo, and S15's checklist already requires APP_ENV=production
+  plus `curl /dev/… → 404` in prod, so no new debt entry.
+
 ---
 
 ## 8. OPEN RISKS  (R-### · risk · likelihood/impact · trigger-to-watch · owner · status)
@@ -678,17 +780,22 @@ T-014 · ⚠️ BEFORE LAUNCH · Reconcile cron not built · webhook (routes/pay
   never arrives leaves the order stuck in pending_payment forever (customer charged, no order
   progresses) · repay: build the §30 reconcile sweep (poll Razorpay for recent captures, find
   any without a placed order, flag for manual review) as its own session BEFORE go-live.
-T-015 · ⚠️ BEFORE LAUNCH · Outbox drain WIRED (S10) but workers are STUBS · apps/api/src/queue ·
-  the drain now fans order.placed → pg-boss queues, but the job bodies only write
-  '<queue>.stub_executed' events — no real KOT (PetPooja) / dispatch (Shadowfax) / notify /
-  loyalty · a placed order still does not reach the real kitchen · repay: S12 (PetPooja KOT) +
-  S13 (Shadowfax dispatch) + S17 (loyalty) swap real bodies into the existing stubs.
-T-016 · ⚠️ S12/S13 CORRECTNESS · Outbox drain is AT-LEAST-ONCE · apps/api/src/queue/outboxDrain.js
-  · a row can be re-sent if mark-processed fails after a successful boss.send (or on restart mid-
-  batch). With S10 stubs this is a harmless duplicate order_event; once S12/S13 put REAL external
-  calls behind pos.pushKot / delivery.dispatch, a re-send = DUPLICATE KOT / DUPLICATE rider unless
-  the calls are idempotent · repay: S12/S13 MUST make PetPooja/Shadowfax calls idempotent (e.g.
-  idempotency key / check-before-send / dedupe on an external ref) — do not assume exactly-once.
+T-015 · UPDATED (S12) · ⚠️ BEFORE LAUNCH · pos.pushKot now has a REAL body against the MOCK
+  provider · apps/api/src/queue · a paid order reaches 'confirmed' with a KOT id and a full
+  order_events trail. STILL STUBS: delivery.dispatch (S13), notify.statusChanged (cut C-01, no real
+  body planned for v1), loyalty.award (S17). And the kitchen is still not REAL — PETPOOJA_MODE=mock
+  until S21 · repay: S13 (Shadowfax) + S17 (loyalty) swap real bodies in; S21 flips PetPooja live.
+T-016 · UPDATED (S12) · ⚠️ CORRECTNESS · Outbox drain is AT-LEAST-ONCE · apps/api/src/queue ·
+  S12 NARROWED this but did NOT close it. The old shape stranded orders PERMANENTLY: the "already
+  pushed" guard returned early, so any failure after the id was stored meant kot_sent and the
+  auto-confirm were lost with nothing able to detect it. Migration 009's record_kot_sent RPC (atomic
+  + re-entrant) plus a guard that skips only the PROVIDER CALL now makes a retry CONVERGE, and 008's
+  partial unique index puts the id claim on a DB constraint · RESIDUAL WINDOW: if the RPC itself
+  rolls back AFTER a successful send, petpooja_order_id is never stored and the retry sends a SECOND
+  ticket. This is the dual-write problem — it cannot be closed locally, because the provider call
+  sits outside our database. It can be narrowed further by recording send-intent before the call,
+  but the real close is PROVIDER-SIDE IDEMPOTENCY on clientOrderID · repay: S21 (PetPooja),
+  S13/S22 (Shadowfax) — do not assume exactly-once.
 T-017 · Dead localStorage.token/user keys (old experiment: token, user with test1/id:35) ·
   apps/web (wherever they were once written; likely no longer written, just stale in browsers) ·
   INERT — not read by the Supabase client, not sent on RLS reads, authenticates nothing. BUT it
@@ -708,6 +815,20 @@ T-019 · SECURITY · PetPooja SANDBOX credentials exposed in chat (password tg64
   in password manager); the 4 API creds (app_key/app_secret/access_token/restID) go in apps/api/.env
   ONLY, never chat · repay: at first successful sandbox login. Going forward: describe creds ("I have
   the app-key"), never paste values — Fable never needs the actual secret to write a prompt.
+T-020 · pg-boss retry BACKOFF is inert · apps/api/src/queue/workers.js · queues are created with
+  retryBackoff:true but NO retryDelay; QUEUE_DEFAULTS.retry_delay = 0 (12.19.1 dist/plans.js:32) and
+  the retry SQL computes start_after = now() + retry_delay * (2^n/2 + 2^n/2 * random()), which
+  multiplies to ZERO — so every attempt fires back-to-back with no spacing at all. Compounding it,
+  create_queue ends ON CONFLICT DO NOTHING (plans.js:407), so editing options in workers.js does NOT
+  change a queue that already exists — pos.pushKot still carries the values it was created with at
+  S10. Originates in architecture §9, whose example specifies `{ retryLimit: 5, retryBackoff: true }`
+  with no delay; copied faithfully at S10; invisible until S12 because no job had ever failed for
+  real · cost-of-ignoring: a transient PetPooja/Shadowfax outage burns the ENTIRE retry budget in
+  milliseconds and dead-letters — the exact opposite of what retries are for. Bites for real at
+  S21/S22 · repay: choose per-queue retryDelay values against §9's intent, apply them via
+  boss.updateQueue (createQueue will not), and correct the §9 example. S12's acceptance criterion 2
+  ("retries follow the §9 policy (5 × backoff) observably") was AMENDED rather than ticked because
+  of this — retry COUNT is observable, backoff is not.
 (more accrue as PARKED items from sessions)
 
 ---
@@ -803,6 +924,17 @@ T-019 · SECURITY · PetPooja SANDBOX credentials exposed in chat (password tg64
   provider enabled in dev Supabase. CI now has 3 jobs (api, web, e2e) — all green on main. Messy
   merge (see S11A history block) but content correct, no commits lost. ROLLBACK: n/a (additive
   test infra). FOLLOW-UP: T-018 (rotate exposed service_role key).
+- 2026-08-08 · DEV (no prod yet) · S12 · applied 008_petpooja_order_id_unique.sql and
+  009_record_kot_sent.sql in the Supabase SQL editor; both re-run to confirm idempotency.
+  record_kot_sent verified LIVE across all three branches in SQL (same order + same id twice →
+  exactly one kot_sent event; a different id → the winner's id preserved and no second event; a
+  missing order → RAISE). CI CONFIG (not code): PETPOOJA_AUTOCONFIRM='false' added to the e2e job
+  env — without it autoconfirm advances placed→confirmed in ~2s and S11A's spec fails
+  deterministically. Verified live end-to-end: order → confirmed with one kot_sent;
+  MOCK_PETPOOJA_FAIL → 6 attempt events + kot_failed + a pgboss job in state 'failed'; dev route
+  drove confirmed→preparing→ready live on /track. No prod deploy (prod env = S14A).
+  ROLLBACK: both migrations are additive — DROP INDEX orders_petpooja_order_id_idx and
+  DROP FUNCTION record_kot_sent revert cleanly (the job would then need its pre-009 shape back).
 (none yet — first deploy is Session 15)
 
 ---

@@ -1,10 +1,11 @@
 # CLAUDE.md — YumYumTree Working Set
 > Auto-read by Claude Code on every invocation. This file is a CACHE of
 > MASTER_EXECUTION_CONTEXT.md — when they disagree, MASTER wins.
-> Sources of truth: docs/YumYumTree_Full_Context.md (architecture v3),
-> docs/YumYumTree_Implementation_Roadmap.md + docs/YumYumTree_Roadmap_V2_Patch.md
-> (the patch IS IN FORCE — lettered sessions S2A/S11A/S14A/S14B/S15A/S24A exist;
-> session prompts = v1 prompt + patch diff line).
+> Sources of truth: docs/YumYumTree_Full_Context.md (architecture v3).
+> ⚠️ The Implementation Roadmap, the Roadmap V2 Patch and the Execution Handbook are NOT yet
+> committed to docs/ (doc-integrity fix pending) — ask the human for them rather than
+> substituting this file's summaries. The patch IS IN FORCE: lettered sessions
+> S2A/S11A/S14A/S14B/S15A/S24A exist; session prompts = v1 prompt + patch diff line.
 
 ---
 
@@ -39,13 +40,17 @@ with the owner operating it from the admin dashboard without developer help.
 - File layout per architecture §5; tests mirror src; fixtures under src/mocks.
 - apps/api is CommonJS; apps/web is TypeScript strict.
 - Migrations: numbered SQL files in apps/api/db/migrations/, idempotent, applied via
-  SQL editor until S14A introduces the runner. Use the next free integer per session
+  SQL editor until S14A introduces the runner. 001–009 are used; next free integer is 010
   (v1 roadmap numbers are nominal, not literal).
 - External partners live behind *_MODE env flags: mock until their real-integration session.
 
 ---
 
 ## LOCAL ENV / CONNECTIVITY (load-bearing — bites at boot)
+- TOOLCHAIN (macOS, installed 2026-08-08): Node 22.23.2 + npm 10.9.8 via Homebrew node@22 —
+  keg-only, so PATH is set in ~/.zprofile: export PATH="/opt/homebrew/opt/node@22/bin:$PATH".
+  Node 22 matches CI. Deps installed in apps/api and apps/web; Playwright chromium in
+  ~/Library/Caches/ms-playwright. apps/api/.env exists (session pooler DATABASE_URL).
 - pg-boss needs a direct Postgres session (port 5432, session mode — LISTEN/NOTIFY + advisory
   locks). Two ways to reach it, and the WHY behind the rule:
   - Supabase DIRECT host (db.<ref>.supabase.co:5432) is IPv6-ONLY (AAAA only). IPv4-only networks
@@ -68,51 +73,69 @@ with the owner operating it from the admin dashboard without developer help.
 - Prod (S14A, Railway) has IPv6, so it MAY use the direct host — but the pooler works there too and
   is the simpler single-string-everywhere choice.
 
+## PG-BOSS FACTS (verified against installed 12.19.1 — S12)
+- Retry metadata is NOT on a plain job. work(name, handler) yields `Job` (id/name/data/
+  expireInSeconds/heartbeatSeconds/signal only). retryCount/retryLimit live on `JobWithMetadata`
+  and arrive ONLY via work(name, { includeMetadata: true }, handler)
+  (dist/types.d.ts:351-365, dist/plans.js:315/882).
+- Finality is retryCount >= retryLimit (plans.js:1136 — retry_count < retry_limit ? retry : failed),
+  so retryLimit 5 means SIX attempts, not five.
+- Queue options are IMMUTABLE after creation: create_queue ends ON CONFLICT DO NOTHING
+  (plans.js:407). Editing options in workers.js does NOT change an existing queue —
+  that needs boss.updateQueue (or deleting the queue). See T-020.
+
 ---
 
 ## CURRENT STATE (rewritten every session)
-- Phase D/E (fulfilment, mocked). S1–S11A MERGED + main green (9316c61). Money path is now GUARDED
-  BY AN AUTOMATED E2E in CI on every push (menu→cart→checkout→simulated webhook→/track Placed).
-  Next: S12 (real PetPooja KOT) — sandbox access granted; MUST ground vs roadmap S12 + V2 patch +
-  the 2 sandbox guides first (tax-bifurcation gap + menu-push prerequisite change the scope).
-- CI = 3 jobs (api vitest, web lint+build, e2e playwright), all green on main. Local api boots on
-  ethernet via the session pooler (D-009). 5× green E2E local.
-- ⚠️ BEFORE-LAUNCH debts: T-014 (reconcile cron), T-015 (drain wired, workers STUBS — no real
-  kitchen until S12/S13), T-016 (S12/S13 PetPooja/Shadowfax calls must be IDEMPOTENT; clientOrderID
-  is the key). T-017 (dead localStorage). Block go-live, not building.
-- PATTERN LOCKED: reads via RLS, writes via API (D-008, no GET /api/orders/:id). DB connectivity =
-  session pooler everywhere (D-009; direct host IPv6-only; never :6543 transaction pooler).
-- ⚠️ T-019: change the PetPooja sandbox password at first login (exposed in chat); creds → .env only.
-- PetPooja sandbox IP-allowlisted (send PUBLIC ipv4, not 192.168; Airtel rotates → re-send/range).
-  CI can't be allowlisted → S12 keeps PETPOOJA_MODE=mock in CI, real /saveorder verified locally.
-- TEAM: SOLO build — Pranav owns backend and frontend. No Anudeep.
-- Prod env: none yet (S14A). RLS read policies live (007). Realtime on orders. pgboss in DEV.
-  Frontend still "payment coming soon" (no Razorpay modal). E2E test user test_e2e@… in dev.
-- Blockers: PetPooja SANDBOX ACCESS GRANTED (creds in hand, IP-allowlisted, fee confirmed). S12
-  now UNBLOCKED but BIGGER than a stub-swap: sandbox guides revealed a tax-bifurcation payload our
-  DB lacks + a menu-push prerequisite + real endpoint differs (MASTER §11 MATERIAL DISCOVERIES).
-  Shadowfax/Meta (not started), domain (S16). Razorpay test: HELD.
-- Gate 0 COMPLETE. Debt T-006..T-019 (T-004, T-009, T-018 resolved). Risk R-005. D-007/D-008/D-009.
-- PROCESS: branch-CI-green is the MERGE GATE (worked perfectly S11A — main never red through a long
-  CI fight). Memory-file commits on a CLEAN tree. NEVER print secrets in shell. Supabase session in
-  COOKIES. On money path verify the DB ROW. CI is the source of truth.
+- Phase E (fulfilment). S1–S12 MERGED + main green. A paid order now reaches the kitchen path
+  end-to-end against the MOCK provider: webhook → outbox → drain → pushKot → record_kot_sent (009)
+  → confirmed, with a full order_events trail. Dev route drives confirmed→preparing→ready.
+- 135 tests green. CI = 3 jobs; the e2e job now sets PETPOOJA_AUTOCONFIRM='false' (S11A asserts
+  "Placed" is the CURRENT step). ⚠️ That E2E only asserts Placed — GREEN CI SAYS NOTHING ABOUT THE
+  KOT PATH. It passes identically whether pushKot works or dead-letters on every order.
+- PATTERN LOCKED: reads via RLS, writes via API (D-008). DB connectivity = session pooler
+  everywhere (D-009). KOT payload stays INTERNAL, adapted only in services/petpooja.js (D-010).
+  §7 whitelist NOT changed for PetPooja callback codes — deferred to S21 (D-011).
+- ⚠️ BEFORE-LAUNCH debts: T-014 (reconcile cron), T-015 (dispatch/notify/loyalty still STUBS),
+  T-016 (residual duplicate-send window; closes only with provider idempotency at S21),
+  T-020 (pg-boss backoff inert), T-017 (dead localStorage), T-019 (sandbox password).
+- NEXT: S13 (Shadowfax mock dispatch) per the graph. TWO INSERTS REQUIRED BEFORE S21:
+  (a) DOC-INTEGRITY FIX — docs/ is missing the Roadmap, the V2 Patch and the Execution Handbook;
+      architecture §12 still lists the GET /api/orders/:id that D-008 killed; §17's PetPooja
+      endpoint table is wrong in every field; §9's retry example specifies backoff with no delay.
+  (b) PETPOOJA MENU-IDENTITY + TAX SESSION — menu_items.petpooja_id holds hand-written slugs, not
+      PetPooja ids, and there is NO tax model at all. Both are hard blockers for a real relay.
+- S21 (real PetPooja) depends on S12 AND S15 — S15 is what provides the public callback URL.
+- Blockers: PetPooja sandbox access granted (creds in .env, IP-allowlisted; CI can never be
+  allowlisted → PETPOOJA_MODE=mock in CI permanently). Shadowfax/Meta not started. Domain (S16).
+  Razorpay test keys held; no frontend Razorpay modal yet (no session owns it).
+- TEAM: SOLO build — Pranav owns backend and frontend.
+- Gate 0 COMPLETE. Debt T-006..T-020 (T-004, T-009, T-018 resolved). Risk R-005. D-007..D-011.
+- PROCESS: branch-CI-green is the MERGE GATE. Memory-file commits on a CLEAN tree. NEVER print
+  secrets in shell. On the money path verify the DB ROW. CI is the source of truth — but only for
+  what it actually covers (see the E2E caveat above).
 ---
 
 ## RECENT SESSIONS (last 3 — full history in MASTER §7)
+- S12 (MERGED 2026-08-08): Real KOT push vs MOCK PetPooja + dev transition tool. pushKot real body;
+  ONE petpooja.sendOrder (the real API is a single save_order with order_type H/P/D, not §17's
+  sendOrder/sendDineInOrder); buildKotPayload emits an INTERNAL shape (D-010 — no tax model exists,
+  ids are placeholders); transition() finally built (architecture §7 specified it, nobody had built
+  it — S12 is the FIRST JS caller of transition_order); dev route under APP_ENV==='development';
+  PETPOOJA_AUTOCONFIRM (opt-out, default true). Migrations 008 (partial UNIQUE on
+  petpooja_order_id) + 009 (record_kot_sent — atomic id-store + kot_sent, re-entrant). FOUR roadmap
+  corrections caught pre-code; THREE defects caught in review post-delivery (CJS module cache;
+  missing includeMetadata → kot_failed could never fire; early-return guard stranding orders at
+  'placed' forever). 96 → 135 tests. T-020 added. Acceptance criterion 2 AMENDED, not ticked.
 - S11A (MERGED 2026-06-17): FIRST E2E — Playwright critical-path + reusable webhook simulator.
   menu→cart→checkout→simulated payment.captured→/track Placed, headless in CI on every push.
   3 DEV-only scripts (assertSafeTestDb-guarded), @supabase/ssr cookie-injection auth, anti-false-
-  green proven. Caught 3 naive-spec errors (no simulator existed, no /login redirect, Razorpay not
-  constructed). CI fight: D-009 session-pooler (direct host IPv6-only, runners IPv4) + web -p 3000
-  (PORT=4000 leaked into next dev). T-018 (rotate exposed service_role key). Messy merge but content
-  correct. Hotspot retired.
+  green proven. Caught 3 naive-spec errors. CI fight: D-009 session-pooler + web -p 3000.
+  T-018 (rotate exposed service_role key). Messy merge but content correct. Hotspot retired.
 - S11 (MERGED 2026-06-16): Order tracking — RLS read policies (007, policies-only) + Realtime UI +
   poll fallback. orders owner-scoped (customer_id=auth.uid()); menu public. /track reads via RLS
   (D-008: no GET route). Verified: anon→0, own→own 3 orders, live advance, offline→poll→restore.
   T-004 resolved, T-017 added.
-- S10 (MERGED 2026-06-16): pg-boss queue + outbox drain + STUB workers. order.placed fans to
-  pushKot+notify always, +dispatch when delivery. At-least-once, restart-idempotent. config refuses
-  :6543. /readyz hotfix. 96 tests. T-015 updated, T-016 added.
 
 ## POINTER INDEX
 - Schema: arch §6 · State machine: §7 · Idempotency: §8 · Queue: §9 · Outbox: §10
