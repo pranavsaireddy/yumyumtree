@@ -63,6 +63,9 @@ INVARIANTS (violation = session fails review)
 - Dev-only routes mount solely under APP_ENV==='development'.
 - Tests must be able to fail; .skip/.only never merge.
 - RLS deny-all from S1; only S11 adds read policies.
+- Build ONLY the current session's scope. Out-of-scope needs go under a PARKED heading.
+- Claude Code never runs git (no branch/commit/merge); the human owns all git. The session branch
+  is created BEFORE the conversation opens.
 CONVENTIONS
 - Errors: { error, code } + correct HTTP status via asyncHandler.
 - IDs uuid; money rupees (numeric) in DB, paise (int) only at Razorpay edge.
@@ -846,7 +849,8 @@ T-020 · pg-boss retry BACKOFF is inert · apps/api/src/queue/workers.js · queu
 
 ## 11. EXTERNAL INTEGRATION STATUS  (one block per partner — why blockers get chased)
 - PetPooja · SANDBOX ACCESS GRANTED 2026-07 (creds held: YES, sandbox only — real prod keys issued
-  after the 5 test scenarios pass) · mode: mock in code until S12 wires it · fee CONFIRMED
+  after the 5 test scenarios pass) · mode: MOCK in code — S12 wired the KOT job against the mock
+  provider; PETPOOJA_MODE stays 'mock' until S21 (live is a hard 501) · fee CONFIRMED
   ₹4,500+GST/outlet/yr (owner engaged; that business blocker resolved). Owner acct: Yum Yum Tree
   Arabian Food Court (22552141), yumyumtreesuncity@gmail.com. PetPooja contacts: Shivam Tiwari,
   Malvi Vaghela (malvi.vaghela@petpooja.com), Chaitralee, Rohan Sakhrani.
@@ -855,36 +859,59 @@ T-020 · pg-boss retry BACKOFF is inert · apps/api/src/queue/workers.js · queu
     rotates it so re-send when it changes / ask for a RANGE whitelist). CI runners can NEVER be
     allowlisted → S12 keeps PETPOOJA_MODE=mock in CI; real /saveorder verified MANUALLY from the
     allowlisted local machine. Sandbox creds in .env only (T-019). restID = mapping code oasjktbuzc.
-  · ⚠️ MATERIAL DISCOVERIES from the sandbox guides (CONTRADICT arch §17 — fix before/at S12):
-    (1) REAL Save Order endpoint = https://qle1yy2ydc.execute-api.ap-southeast-1.amazonaws.com/V1/
-        save_order  (AWS API Gateway, ap-southeast-1) — NOT the "/sendOrder" arch §17 had.
-    (2) PAYLOAD NEEDS TAX BIFURCATION our DB DOESN'T HAVE: per-item item_tax with CGST+SGST split
-        (id/name/percentage/amount), order-level tax_details (same), gst_liability per item
-        (restaurant|vendor), tax_inclusive flags, restaurant_liable_amt, dc_tax_percentage,
-        pc_tax_percentage. Our orders store subtotal/discount/total ONLY — NO tax model. This is a
-        real scope gap: S12 can't just map, the tax data must be SOURCED (from PetPooja menu-push
-        taxes? computed? — resolve in prep).
+  · ⚠️ MATERIAL DISCOVERIES from the sandbox guides + API docs v2.1.0 (arch §17 is WRONG in every
+    field — correct it at the doc-integrity fix). Status after S12 noted on each:
+    (1) There is ONE save_order endpoint, not §17's /sendOrder + /sendDineInOrder — dine-in is
+        order_type 'D' plus table_no on the same payload. ⚠️ THE HOST IS UNRESOLVED: the "API Guide
+        for Placing Orders" PDF says qle1yy2ydc.execute-api.ap-southeast-1.amazonaws.com/V1/
+        save_order, while API docs v2.1.0 p15 says 47pfzh5sf2.execute-api…/V1/save_order. Note
+        qle1yy2ydc also hosts fetchmenu (/V1/mapped_restaurant_menus), update_order_status and
+        rider_status_update, so the Guide may simply be wrong. CONFIRM FROM THE SANDBOX DASHBOARD
+        before S21 writes any HTTP. [S12 mirrored the ONE-function shape: petpooja.sendOrder.]
+    (2) PAYLOAD NEEDS TAX BIFURCATION our DB DOESN'T HAVE: per-item item_tax with CGST+SGST split,
+        order-level tax_details, gst_liability per item (restaurant|vendor), tax_inclusive,
+        restaurant_liable_amt, dc_/pc_tax_percentage. orders stores subtotal/discount/total ONLY.
+        RESOLVED WHERE THE DATA COMES FROM: the menu payload carries a taxes[] master list
+        (taxid/taxname/tax/taxtype/tax_ordertype/tax_coreortotal/tax_taxtype) and each item carries
+        item_tax (comma-separated tax ids) + tax_inclusive + gst_type (services|goods →
+        gst_liability). So tax is SOURCED from PetPooja, then computed per item. [S12 did NOT build
+        this — D-010 keeps the KOT payload internal; it needs its own schema+pricing session.]
     (3) order_type codes: H=Home Delivery, P=Parcel, D=Dine-in (ours: delivery/dine_in → translate).
-    (4) MENU-PUSH PREREQUISITE: workflow = push menu FIRST (Push Menu API → Menu Sharing Endpoint),
-        THEN orders; order_items reference item IDs "from the Menu Push Payload". So order item IDs
-        must match PetPooja-known IDs → S12 may depend on menu-push working first (touches menu-sync,
-        not just order relay). Add-ons DON'T sync (arch §25 gotcha #2; menu_addons is manual) yet
-        every test scenario needs add-ons/variations.
+    (4) MENU DIRECTION (the §11 note used to have this backwards): /pushmenu is INBOUND — PetPooja
+        CALLS an endpoint WE host, whenever the merchant edits the menu. The OUTBOUND pull is
+        /fetchmenu (POST qle1yy2ydc…/V1/mapped_restaurant_menus with restID), which needs NO public
+        URL and can therefore be run today from the allowlisted machine. order_items must reference
+        ids "from the Menu Push Payload" — and menu_items.petpooja_id currently holds hand-written
+        slugs (item_chicken_faham_half), NOT PetPooja ids. HARD BLOCKER for any real relay.
     (5) restID passed in the order relay = the mapping code (oasjktbuzc) OR the menu-sharing code.
     (6) payment_type: COD|CARD|ONLINE. enable_delivery: 0=third-party rider, 1=restaurant rider.
-        callback_url is REQUIRED in the save_order payload (this is how §13's callback push works).
+        callback_url: REQUIRED per the Guide, "optional" per v2.1.0 — treat as required. It must be
+        a PUBLICLY REACHABLE URL, which is exactly why S21 depends on S15 (deploy).
+    (7) Half/Full are separate menu_items on our side; PetPooja models size as variation_id/
+        variation_name on ONE item. Whether the owner's real menu uses variations is UNVERIFIED —
+        answer it with the /fetchmenu capture before scoping the menu-identity session.
   · ACCEPTANCE CRITERIA (PetPooja will validate tax math; share fulfilled order IDs back): 5 test
     scenarios — (1) Items+Tax (2) Item+Addons+Tax (3) Item+Variation+Tax (4) Item+Discount+Tax
     (5) Item+Addon+Variation+Tax. ALL tax-focused; variations+addons in nearly all → menu modelling
     must carry them. Pass all 5 → PetPooja issues PROD keys.
   · Callback (C-03 RESOLVED): status codes -1=Cancelled,1/2/3=Accepted,4=Dispatch,5=Food Ready,
     10=Delivered → translate onto §7 state machine. clientOrderID = our idempotency key (T-016).
+    ⚠️ THE MAPPING DOES NOT FIT §7 AS IT STANDS (see D-011): no confirmed→ready (PetPooja never
+    signals "preparing", so code 5 cannot land), no preparing→cancelled. Design the mapping and
+    change the JS mirror + transition_order together (R-005) BEFORE wiring the callback at S21.
   · Sandbox dashboard sections: API Documentation, Configuration (app-key/secret/access-token +
     webhook Base URL config), Menu Management (Menu List → Push Menu trigger; Menu Item On/Off),
     Order Listing (verify relayed orders + test callback actions). Guides saved:
     Petpooja_Sandbox_Guide + API_Guide_for_Placing_Orders (uploads). API docs v2.1.0 also held.
-  · next chase: nothing blocking now — S12 prep is the work. (Only recurring friction: re-send IP
-    on Airtel rotation, or get a range whitelist.)
+  · next chase (updated post-S12): nothing is blocked on PetPooja the company. The work is OURS —
+    (a) run /fetchmenu from the allowlisted machine and save the raw payload as a fixture (real ids,
+    taxes[], variations, addon groups); (b) confirm which save_order host is live; (c) send the same
+    orderID twice in the sandbox and record whether PetPooja rejects it (T-016 cannot be designed on
+    an assumption); (d) then scope the menu-identity + tax session. All must precede S21, which also
+    needs S15 for the callback URL. (Only recurring friction: re-send IP on Airtel rotation, or get
+    a range whitelist.) NOTE the 5 acceptance scenarios need add-ons AND variations, which cut C-02
+    removed from the order path — decide before S21 whether they are satisfied from a
+    certification-only script (preserving C-02 in app code) or the cut is reopened.
 - Shadowfax · creds: NO · mode: mock · onboarding: not started · next chase: when Phase E nears.
 - Meta WhatsApp · creds: NO · Business Manager: not created · next: before S23.
 - Razorpay · test mode: available on demand · live: KYC not started (S15A) · note: live
