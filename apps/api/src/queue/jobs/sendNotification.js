@@ -8,7 +8,10 @@ const QUEUE = 'notify.statusChanged';
 // v1 cut — register entry #1 (no proactive web/QR notifications in v1; tracking link is the
 // contract). Real body deferred. The worker stays registered so the outbox fan-out has a
 // sink and the wiring is observable, but it performs no real notification.
-module.exports = async function sendNotification({ orderId, ...data }) {
+// Receives the whole pg-boss job (S12 changed workers.js to pass `job`, not `job.data`).
+module.exports = async function sendNotification(job) {
+  const { orderId, ...data } = job.data;
+
   logger.info({ orderId }, QUEUE);
 
   const { error } = await supabase.from('order_events').insert({

@@ -4,6 +4,7 @@ const express = require('express');
 const cors = require('cors');
 
 const config = require('./config');
+const logger = require('./lib/logger');
 const supabase = require('./lib/supabase');
 const workers = require('./queue/workers');
 const errorHandler = require('./middleware/errorHandler');
@@ -31,6 +32,16 @@ app.use('/api/menu', require('./routes/menu'));
 app.use('/api/auth', require('./routes/auth'));
 // POST /api/orders — create a pending_payment order (auth required, server-side pricing, S7).
 app.use('/api/orders', require('./routes/orders'));
+
+// DEV-ONLY routes (S12) — an unauthenticated manual status driver, so the kitchen lifecycle is
+// testable before the admin dashboard exists. INVARIANT: mounted solely under
+// APP_ENV === 'development', so it is a plain 404 in test and production. The loud boot log makes
+// its presence impossible to miss in a terminal.
+// TODO(S19): delete this block and routes/dev.js when the admin dashboard owns transitions.
+if (config.APP_ENV === 'development') {
+  app.use('/dev', require('./routes/dev'));
+  logger.warn('DEV ROUTES ENABLED — /dev/* is mounted and unauthenticated (APP_ENV=development)');
+}
 
 app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok', project: 'YumYumTree API' });

@@ -114,6 +114,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_ENV: development
+      PETPOOJA_AUTOCONFIRM: 'false'
       PORT: '4000'
       FRONTEND_URL: http://localhost:3000
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

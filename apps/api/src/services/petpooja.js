@@ -22,9 +22,9 @@ function notImplemented() {
 }
 
 // Mimic a network round-trip in mock mode so callers exercise the async path. Jitter only,
-// no real I/O; 50-150ms keeps tests fast.
-function jitter() {
-  const ms = 50 + Math.floor(Math.random() * 100);
+// no real I/O; the 50-150ms default keeps the menu tests fast.
+function jitter(minMs = 50, spanMs = 100) {
+  const ms = minMs + Math.floor(Math.random() * spanMs);
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -118,4 +118,37 @@ async function getItems() {
   return menu.items;
 }
 
-module.exports = { getMenu, getMenuFromDb, getCategories, getItems, MODE };
+// sendOrder — push one order to the POS as a kitchen ticket. ONE function, deliberately, even
+// though delivery and dine-in behave differently downstream: the real PetPooja API has a single
+// save_order endpoint with an `order_type` field on the payload (H = home delivery, P = parcel,
+// D = dine-in). Modelling sendDeliveryOrder/sendDineInOrder now would bake in a seam that S21
+// would have to demolish, so the branch lives in the PAYLOAD, not in the function list.
+//
+// THIS IS THE ADAPTATION POINT. S21 replaces the mock branch below with real HTTP and maps our
+// internal payload (built by queue/jobs/pushKot.js → buildKotPayload) onto PetPooja's real
+// save_order body — including the tax bifurcation and the real PetPooja item ids that our schema
+// does not carry yet. Callers never learn the difference.
+//
+// @param {object} payload  internal KOT payload — see buildKotPayload for the shape
+// @returns {Promise<{ success: boolean, petpooja_order_id: string }>}
+async function sendOrder(payload) {
+  if (MODE === 'live') {
+    throw notImplemented();
+  }
+
+  // A failing call costs latency too, so jitter BEFORE the failure branch — that is what makes
+  // the 5 backed-off retries observably spaced in the manual test.
+  await jitter(150, 250);
+
+  // Fault injection for exercising retry/backoff/DLQ against a harmless provider. Read from
+  // process.env (not config) ON PURPOSE: config is frozen at boot, and this is a per-run test
+  // toggle, so `MOCK_PETPOOJA_FAIL=true npm run dev` must be enough to flip it. Never used in
+  // production — 'live' mode does not reach this line.
+  if (process.env.MOCK_PETPOOJA_FAIL === 'true') {
+    throw Object.assign(new Error('mock petpooja down'), { code: 'PETPOOJA_DOWN' });
+  }
+
+  return { success: true, petpooja_order_id: `pp_mock_${Date.now()}` };
+}
+
+module.exports = { getMenu, getMenuFromDb, getCategories, getItems, sendOrder, MODE };
