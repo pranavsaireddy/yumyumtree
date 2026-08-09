@@ -329,7 +329,7 @@ CREATE TABLE whatsapp_sessions (
 All status transitions are **whitelisted**. Any unlisted transition throws an error.
 
 ```javascript
-// services/orderStateMachine.js
+// domain/orderStateMachine.js   ← ACTUAL PATH (built at S3; this section said services/)
 
 const VALID_TRANSITIONS = {
   pending_payment: ['placed', 'payment_failed', 'expired'],
@@ -354,19 +354,26 @@ function assertTransition(from, to) {
   }
 }
 
-// Call this in a DB transaction — transition + event log in one atomic operation
+// Call this in a DB transaction — transition + event log in one atomic operation.
+// BUILT AT S12 (this signature, in domain/orderStateMachine.js). It is the ONLY JavaScript path
+// to a status change; the transition_order RPC remains the ultimate enforcer.
 async function transition(supabase, orderId, to, actor = 'system', payload = {}) {
   const { data: order } = await supabase
-    .from('orders').select('status').eq('id', orderId).single();
+    .from('orders').select('status').eq('id', orderId).maybeSingle();
 
-  assertTransition(order.status, to);
+  assertTransition(order.status, to);   // fail fast before spending a write round-trip
 
   const { error } = await supabase.rpc('transition_order', {
     p_order_id: orderId,
     p_new_status: to,
     p_event: `status_changed`,
     p_actor: actor,
-    p_payload: { from: order.status, to, ...payload }
+    // CORRECTED (S12): pass ONLY the caller's payload. This example used to pass
+    // { from, to, ...payload }, but transition_order itself appends
+    // jsonb_build_object('from', v_current, 'to', p_new_status) (migration 005) — so
+    // re-including them duplicates the keys AND lets a stale app-side read overwrite the
+    // DB's own locked, authoritative values.
+    p_payload: payload
   });
 
   if (error) throw error;
@@ -452,6 +459,23 @@ const PgBoss = require('pg-boss');
 const boss = new PgBoss(process.env.DATABASE_URL);
 
 boss.on('error', error => console.error('pg-boss error:', error));
+
+// ⚠️ THE EXAMPLE BELOW IS THE ORIGINAL SPEC AND IS WRONG FOR THE INSTALLED pg-boss (12.19.1).
+// Verified against node_modules/pg-boss at S10 and S12 — three corrections, all load-bearing:
+//   1. RETRY POLICY IS QUEUE-LEVEL, not a work() option. Use
+//      boss.createQueue(name, { retryLimit, retryDelay, retryBackoff }) before work()/send().
+//   2. retryBackoff: true WITHOUT retryDelay IS A NO-OP. QUEUE_DEFAULTS.retry_delay = 0
+//      (dist/plans.js:32) and the retry SQL computes
+//      start_after = now() + retry_delay * (2^n/2 + 2^n/2 * random()) — which multiplies to ZERO,
+//      so every attempt fires back-to-back. Set an explicit retryDelay. (Debt T-020.)
+//      Also: create_queue ends ON CONFLICT DO NOTHING (plans.js:407), so editing these options
+//      does NOT change a queue that already exists — that needs boss.updateQueue.
+//   3. A handler gets a plain `Job` (id/name/data/expireInSeconds/heartbeatSeconds/signal) with
+//      NO retry fields. retryCount/retryLimit live on `JobWithMetadata` and arrive ONLY via
+//      work(name, { includeMetadata: true }, handler). Finality is retryCount >= retryLimit
+//      (plans.js:1136), so retryLimit 5 means SIX attempts, not five.
+//   4. A work handler receives a BATCH (array) of jobs; default batchSize is 1.
+// The live implementation is apps/api/src/queue/workers.js — read that, not this block.
 
 // Register all workers
 async function startWorkers() {
@@ -583,7 +607,7 @@ NEXT_PUBLIC_RAZORPAY_KEY_ID=
 | GET | /api/restaurant/status | Public | Open/closed status |
 | GET | /api/tables/verify | Public | Verify QR token → table_number |
 | POST | /api/orders | JWT | Create order + Razorpay order (idempotency key required) |
-| GET | /api/orders/:id | JWT | Order + status |
+| ~~GET~~ | ~~/api/orders/:id~~ | — | **REMOVED — see D-008.** This route was never built and never will be. Customer-facing single-order reads go through the Supabase browser client using the `orders_select_own` RLS policy (migration 007). Pattern locked at S11: **reads via RLS, writes via the API.** The S11 prompt wrongly claimed this route "already exists from S7"; it did not, and assuming it does produces broken work. |
 | POST | /api/orders/:id/cancel | JWT | Cancel (only before preparing) |
 | GET | /api/loyalty/:customerId | JWT | Points balance + history |
 | POST | /api/loyalty/redeem | JWT | Apply points discount to order |
@@ -748,34 +772,58 @@ router.post('/:id/transition', adminAuth, async (req, res) => {
 
 ## 17. PetPooja Integration
 
-**Keys needed:** app-key, access-token, app-secret, restaurant-id (all from PetPooja)
+> **CORRECTED 2026-08-08 (doc-integrity fix).** The original version of this section was wrong in
+> every field — it listed seven GET endpoints with names that do not exist. The table below is
+> verified against PetPooja API docs v2.1.0 and the two sandbox guides. Full commercial/contact
+> detail and the open questions live in MASTER §11; this section is the technical contract only.
 
-**Auth headers on every request:**
-```
-app-key:      PETPOOJA_APP_KEY
-access-token: PETPOOJA_API_KEY
-Content-Type: application/json
-```
+**Keys needed:** app_key (32 chars), app_secret (40), access_token (40), restID (the mapping code).
 
-**Endpoints:**
+**Auth placement differs by endpoint — this bites:**
+- **Menu / dev-server endpoints:** hyphenated **headers** — `app-key`, `app-secret`, `access-token`.
+- **`save_order`, `orderstatus`, `rider_info_webhook`:** underscored keys **in the request BODY** —
+  `app_key`, `app_secret`, `access_token`. There is no header auth on these.
 
-| Endpoint | Purpose | Trigger |
+**All methods are POST.** There are no GET endpoints.
+
+**Endpoints WE call (outbound — no public URL needed):**
+
+| Endpoint | Purpose | Notes |
 |---|---|---|
-| GET /getItems | All menu items | Cron every 15 min |
-| GET /getCategory | All categories | Cron every 15 min |
-| GET /getItemVariations | Size variants | Cron every 15 min |
-| GET /getTaxes | GST slabs | Cron every 15 min |
-| GET /restaurantOpenClose | Open/closed | /api/restaurant/status |
-| POST /sendOrder | Delivery KOT | After payment confirmed (via pg-boss job) |
-| POST /sendDineInOrder | Dine-in KOT | After QR order placed (via pg-boss job) |
+| `/fetchmenu` | Pull the current menu on demand | Dev URL `https://qle1yy2ydc.execute-api.ap-southeast-1.amazonaws.com/V1/mapped_restaurant_menus`, body `{restID}`. **This is how to get real item ids, `taxes[]`, variations and addon groups without hosting anything.** |
+| `save_order` | Push a KOT | ⚠️ **HOST UNRESOLVED:** the API Guide PDF says `qle1yy2ydc…/V1/save_order`; API docs v2.1.0 p15 says `47pfzh5sf2…/V1/save_order`. Confirm from the sandbox dashboard before writing any HTTP. **ONE endpoint** — dine-in is `order_type:'D'` + `table_no`, NOT a separate `/sendDineInOrder`. |
+| `/orderstatus` | Cancel an order | `qle1yy2ydc…/V1/update_order_status`. Supports `status:-1` (cancel) only. |
+| `/rider_info_webhook` | Send rider info | `qle1yy2ydc…/V1/rider_status_update`. Only if we manage delivery. |
 
-**⚠️ Known limitation:** PetPooja API does NOT sync add-ons.
-The `menu_addons` table must be managed manually in Supabase.
+**Endpoints WE must HOST (inbound — PetPooja calls us; needs a PUBLIC HTTPS URL, which is why
+S21 depends on S15):**
 
-**⚠️ Never block order confirmation on PetPooja failure.**
-KOT push is async via pg-boss. If all retries fail → DLQ → admin alert.
+| Endpoint | Purpose |
+|---|---|
+| `/pushmenu` | PetPooja pushes the full catalogue whenever the merchant edits the menu. **Inbound, not outbound** — configure the base URL in the sandbox Configuration tab. |
+| `/callback` | Order status updates. `callback_url` is sent on every `save_order`. Codes: `-1`=Cancelled, `1/2/3`=Accepted, `4`=Dispatch, `5`=Food Ready, `10`=Delivered. ⚠️ These do **not** map cleanly onto §7 — see D-011. |
+| `/item_stock` | Item / addon in-stock toggles |
+| `/get_store_status`, `/update_store_status` | Store open/closed |
 
-**Status:** API access request emailed to support@petpooja.com. Awaiting credentials.
+**`save_order` payload — the parts our schema cannot yet satisfy:**
+- Per-item `item_tax` (CGST/SGST split), `gst_liability` (`restaurant`/`vendor`), `tax_inclusive`;
+  order-level `tax_details`, `restaurant_liable_amt`, `dc_tax_percentage`, `pc_tax_percentage`.
+  **We have no tax model at all.** The data is sourced from the menu payload's `taxes[]` master
+  list plus each item's `item_tax` ids and `gst_type`.
+- `order_items[].id` must be the item id **from the menu push payload**.
+  `menu_items.petpooja_id` currently holds hand-written slugs — a hard blocker for a real relay.
+- `order_type`: `H`=Home Delivery, `P`=Parcel, `D`=Dine-in. `payment_type`: `COD|CARD|ONLINE`.
+  `enable_delivery`: `0`=third-party rider, `1`=restaurant rider.
+
+**⚠️ Known limitation:** PetPooja does NOT sync add-ons. `menu_addons` is manual (cut C-02 removed
+add-ons from the v1 order path entirely; extras are standalone menu items).
+
+**⚠️ Never block order confirmation on PetPooja failure.** KOT push is async via pg-boss.
+If all retries fail → DLQ → admin alert. (Note T-020: retry backoff is currently inert.)
+
+**Status:** sandbox access granted, credentials held, mode `mock` in code until S21.
+S12 wired the KOT job against the mock provider; `services/petpooja.js` is the single
+internal→external adaptation point (D-010).
 
 ---
 

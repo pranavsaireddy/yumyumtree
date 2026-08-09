@@ -201,9 +201,15 @@ C-03 · ~~UNDECIDED~~ → RESOLVED 2026-06-16 · Kitchen progression driven by P
   T-016 (residual duplicate-send window — closes only with provider idempotency at S21),
   T-020 (pg-boss backoff inert), T-017 (dead localStorage), T-019 (sandbox password).
 - NEXT: S13 (Shadowfax mock dispatch) per the graph. TWO INSERTS REQUIRED BEFORE S21:
-  (a) DOC-INTEGRITY FIX — docs/ is missing the Roadmap, the V2 Patch and the Execution Handbook;
-      arch §12 still lists the GET /api/orders/:id that D-008 killed; §17's PetPooja endpoint table
-      is wrong in every field; §9's retry example specifies backoff with no delay (T-020).
+  (a) DOC-INTEGRITY FIX — DONE 2026-08-09 except one file. Roadmap + V2 Patch committed to docs/
+      (byte-identical copies); CLAUDE.md's header pointers now resolve; Full_Context CORRECTED:
+      §12 marks GET /api/orders/:id REMOVED (D-008), §17's PetPooja section rewritten against API
+      docs v2.1.0 + the sandbox guides (POST-only, one save_order, host ambiguity flagged, inbound
+      vs outbound endpoints separated), §9 carries the three verified pg-boss corrections (T-020),
+      §7's transition() shows the real path and no longer double-writes from/to.
+      ⚠️ STILL MISSING: docs/YumYumTree_Execution_Handbook.md — it exists only in the Claude.ai
+      project, not in any path the tooling can copy from. PROJECT_BOOTSTRAP §12's reading order
+      item 5 stays unresolvable until it is added by hand.
   (b) PETPOOJA MENU-IDENTITY + TAX SESSION — menu_items.petpooja_id holds hand-written slugs, not
       PetPooja ids, and there is NO tax model at all. Both are hard blockers for a real relay.
 - S21 (real PetPooja) depends on S12 AND S15 — S15 is what provides the public callback URL.

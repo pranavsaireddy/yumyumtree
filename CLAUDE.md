@@ -1,11 +1,12 @@
 # CLAUDE.md — YumYumTree Working Set
 > Auto-read by Claude Code on every invocation. This file is a CACHE of
 > MASTER_EXECUTION_CONTEXT.md — when they disagree, MASTER wins.
-> Sources of truth: docs/YumYumTree_Full_Context.md (architecture v3).
-> ⚠️ The Implementation Roadmap, the Roadmap V2 Patch and the Execution Handbook are NOT yet
-> committed to docs/ (doc-integrity fix pending) — ask the human for them rather than
-> substituting this file's summaries. The patch IS IN FORCE: lettered sessions
-> S2A/S11A/S14A/S14B/S15A/S24A exist; session prompts = v1 prompt + patch diff line.
+> Sources of truth: docs/YumYumTree_Full_Context.md (architecture v3),
+> docs/YumYumTree_Implementation_Roadmap.md + docs/YumYumTree_Roadmap_V2_Patch.md
+> (the patch IS IN FORCE — lettered sessions S2A/S11A/S14A/S14B/S15A/S24A exist;
+> session prompts = v1 prompt + patch diff line).
+> NOTE: §12, §17, §9 and §7 of Full_Context were CORRECTED on 2026-08-08 against the
+> implementation and the real PetPooja docs. Read them, not older summaries.
 
 ---
 
@@ -100,9 +101,10 @@ with the owner operating it from the admin dashboard without developer help.
   T-016 (residual duplicate-send window; closes only with provider idempotency at S21),
   T-020 (pg-boss backoff inert), T-017 (dead localStorage), T-019 (sandbox password).
 - NEXT: S13 (Shadowfax mock dispatch) per the graph. TWO INSERTS REQUIRED BEFORE S21:
-  (a) DOC-INTEGRITY FIX — docs/ is missing the Roadmap, the V2 Patch and the Execution Handbook;
-      architecture §12 still lists the GET /api/orders/:id that D-008 killed; §17's PetPooja
-      endpoint table is wrong in every field; §9's retry example specifies backoff with no delay.
+  (a) DOC-INTEGRITY FIX — DONE 2026-08-09 except one file. Roadmap + V2 Patch now in docs/;
+      Full_Context §12 (D-008 route), §17 (real PetPooja contract), §9 (pg-boss/T-020) and §7
+      (transition path + payload) all corrected. ⚠️ STILL MISSING:
+      docs/YumYumTree_Execution_Handbook.md — add it by hand from the Claude.ai project.
   (b) PETPOOJA MENU-IDENTITY + TAX SESSION — menu_items.petpooja_id holds hand-written slugs, not
       PetPooja ids, and there is NO tax model at all. Both are hard blockers for a real relay.
 - S21 (real PetPooja) depends on S12 AND S15 — S15 is what provides the public callback URL.
